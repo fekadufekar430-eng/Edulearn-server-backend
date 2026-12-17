@@ -9,6 +9,8 @@ const MAX_CODE_CHARS = 2500;
 const MAX_HISTORY_MESSAGES = 12;
 const MAX_COURSES_IN_PROMPT = 30;
 const MAX_CATEGORIES_IN_PROMPT = 40;
+const AI_MAX_RETRIES = 2;
+const AI_BASE_RETRY_DELAY_MS = 1000;
 
 const PLATFORM_SERVICES_SUMMARY = [
   'EduLearn is an interactive programming and technology e-learning platform offering the following real services:',
@@ -24,6 +26,29 @@ const PLATFORM_SERVICES_SUMMARY = [
 
 const CATALOG_OR_SERVICE_INTENT_REGEX =
   /\b(course|courses|catalog|category|categories|track|tracks|service|services|offer|offers|provide|provides|platform|edulearn|certificate|certificates|verify|enroll|enrollment|quiz|quizzes|exercise|exercises|playground|sandbox|instructor|student|feature|features|what do you|about|recommend|suggest|available|kors|katagori|ageligilot|sertifiket)\b|ኮርስ|ካቴጎሪ|አገልግሎት|ሰርተፊኬት|ምዝገባ|ፕላትፎርም|ትምህርት/i;
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRetryableAiError(err) {
+  const status = err?.response?.status;
+  if ([429, 502, 503, 504].includes(status)) return true;
+  if (
+    ['ECONNABORTED', 'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'ENETUNREACH'].includes(
+      err?.code
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function getRetryDelayMs(attemptIndex) {
+  const exponential = AI_BASE_RETRY_DELAY_MS * Math.pow(2, attemptIndex);
+  const jitter = Math.floor(Math.random() * 350);
+  return exponential + jitter;
+}
 
 function stripHtml(html) {
   if (!html) return '';
@@ -805,34 +830,54 @@ async function chat(
     { role: 'user', content: cleanMessage },
   ];
 
-  // Call AI Provider first so DB is only mutated on a successful reply
+  // Call AI Provider first so DB is only mutated on a successful reply (with bounded retry + jitter)
   let reply = '';
-  try {
-    const response = await axios.post(
-      env.ai.apiUrl,
-      {
-        model: env.ai.model,
-        messages,
-        temperature: effectiveMode === 'exercise' ? 0.35 : 0.45,
-        max_tokens: 1000,
-      },
-      {
-        timeout: 25000,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${env.ai.apiKey}`,
+  let lastErr = null;
+
+  for (let attempt = 0; attempt <= AI_MAX_RETRIES; attempt += 1) {
+    try {
+      const response = await axios.post(
+        env.ai.apiUrl,
+        {
+          model: env.ai.model,
+          messages,
+          temperature: effectiveMode === 'exercise' ? 0.35 : 0.45,
+          max_tokens: 1000,
         },
+        {
+          timeout: 25000,
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${env.ai.apiKey}`,
+          },
+        }
+      );
+
+      reply = response.data?.choices?.[0]?.message?.content?.trim() || '';
+      if (!reply) {
+        throw new HttpError(502, 'AI Tutor returned an empty response. Please try again.');
       }
-    );
+      lastErr = null;
+      break;
+    } catch (err) {
+      lastErr = err;
+      if (err instanceof HttpError) throw err;
 
-    reply = response.data?.choices?.[0]?.message?.content?.trim() || '';
-    if (!reply) {
-      throw new HttpError(502, 'AI Tutor returned an empty response. Please try again.');
+      if (attempt < AI_MAX_RETRIES && isRetryableAiError(err)) {
+        const delayMs = getRetryDelayMs(attempt);
+        const statusCode = err?.response?.status || err?.code || 'unknown';
+        console.warn(
+          `AI Tutor transient error (${statusCode}). Retrying ${attempt + 1}/${AI_MAX_RETRIES} in ${delayMs}ms...`
+        );
+        await sleep(delayMs);
+        continue;
+      }
+      break;
     }
-  } catch (err) {
-    if (err instanceof HttpError) throw err;
+  }
 
-    const status = err.response?.status;
+  if (lastErr) {
+    const status = lastErr.response?.status;
     if (status === 401 || status === 403) {
       throw new HttpError(502, 'AI provider authentication failed. Check AI_API_KEY on the server.');
     }
@@ -842,11 +887,11 @@ async function chat(
         'AI Tutor reached its temporary rate limit. Please wait a minute and try again.'
       );
     }
-    if (err.code === 'ECONNABORTED') {
+    if (lastErr.code === 'ECONNABORTED') {
       throw new HttpError(504, 'AI Tutor timed out while generating a response. Please retry.');
     }
 
-    console.error('AI Tutor provider error:', err.response?.data || err.message);
+    console.error('AI Tutor provider error:', lastErr.response?.data || lastErr.message);
     throw new HttpError(502, 'AI Tutor is temporarily unavailable. Please try again shortly.');
   }
 

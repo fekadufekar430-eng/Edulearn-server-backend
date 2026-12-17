@@ -4,36 +4,71 @@ const mysql = require('mysql2/promise');
 // Load database connection settings from the environment configuration.
 const env = require('./environment');
 
+// Use SSL only for cloud databases (like TiDB Cloud), not localhost/XAMPP.
+const isLocalDb =
+  env.db.host === '127.0.0.1' ||
+  env.db.host === 'localhost';
+
 // Create a reusable MySQL connection pool.
 const pool = mysql.createPool({
   ...env.db,
-  ssl: { rejectUnauthorized: true },
+  ...(isLocalDb ? {} : { ssl: { rejectUnauthorized: true } }),
   waitForConnections: true,
   connectionLimit: env.db.connectionLimit,
   queueLimit: env.db.queueLimit,
   enableKeepAlive: true,
   keepAliveInitialDelay: 0,
-  charset: 'utf8mb4',
+  // Match the collation used by the tables.
+  charset: 'utf8mb4_unicode_ci',
   timezone: 'Z',
-  decimalNumbers: true
+  decimalNumbers: true,
+  stringifyObjects: true
 });
 
-// Check TiDB connection status in the terminal on startup.
+// Set the same collation on every new connection.
+pool.on('connection', (connection) => {
+  connection.query('SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci', (error) => {
+    if (error) console.error('❌ Failed to set collation:', error.message);
+  });
+});
+
+// Convert objects and arrays to JSON, the same way execute() does.
+function toJsonParams(params = []) {
+  return params.map((value) =>
+    value !== null &&
+    typeof value === 'object' &&
+    !(value instanceof Date) &&
+    !Buffer.isBuffer(value)
+      ? JSON.stringify(value)
+      : value
+  );
+}
+
+// TiDB rejects some prepared statement arguments (such as LIMIT ?),
+// so every execute() call is sent through query() instead.
+function useQueryForExecute(target) {
+  target.execute = (sql, params) => target.query(sql, toJsonParams(params));
+  return target;
+}
+
+useQueryForExecute(pool);
+
+// Check database connection status in the terminal on startup.
 pool.getConnection()
   .then((connection) => {
-    console.log('✅ Connected to TiDB Cloud MySQL successfully!');
+    console.log(
+      isLocalDb
+        ? '✅ Connected to Local MySQL successfully!'
+        : '✅ Connected to TiDB Cloud MySQL successfully!'
+    );
     connection.release();
   })
   .catch((error) => {
-    console.error('❌ Failed to connect to TiDB Cloud MySQL:', error.message);
+    console.error('❌ Failed to connect to MySQL:', error.code, error.message);
   });
 
 /**
  * Executes a parameterized SQL query using the connection pool.
- *
- * @param {string} sql - SQL statement to execute.
- * @param {Array} params - Values used in the SQL statement.
- * @returns {Promise<Array>} Query results.
  */
 async function query(sql, params = []) {
   const [rows] = await pool.execute(sql, params);
@@ -42,44 +77,29 @@ async function query(sql, params = []) {
 
 /**
  * Executes multiple database operations inside a transaction.
- *
- * @param {Function} work - Function containing database operations.
- * @returns {Promise<*>} Result returned by the transaction function.
  */
 async function withTransaction(work) {
-  // Get a dedicated database connection for this transaction.
-  const connection = await pool.getConnection();
+  const connection = useQueryForExecute(await pool.getConnection());
 
   try {
-    // Start the transaction before executing database operations.
     await connection.beginTransaction();
-
-    // Execute the supplied operations using the transaction connection.
     const result = await work(connection);
-
-    // Commit all changes if every operation succeeds.
     await connection.commit();
-
     return result;
   } catch (error) {
-    // Roll back database changes if any operation fails.
     try {
       await connection.rollback();
     } catch (_) {
       // Preserve the original error if rollback also fails.
     }
-
     throw error;
   } finally {
-    // Always release the connection back to the pool.
     connection.release();
   }
 }
 
 /**
  * Checks whether the application can communicate with MySQL.
- *
- * @returns {Promise<Object>} Database name and connection status.
  */
 async function pingDatabase() {
   const [rows] = await pool.execute(
