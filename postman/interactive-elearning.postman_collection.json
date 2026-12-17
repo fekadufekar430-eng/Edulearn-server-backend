@@ -1,0 +1,106 @@
+{
+  "info": {
+    "name": "Interactive E-Learning Platform API",
+    "description": "Local API smoke-test collection. Import this collection into Postman and set the collection variables as needed.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:5000/api" },
+    { "key": "token", "value": "" },
+    { "key": "verificationToken", "value": "" },
+    { "key": "courseId", "value": "1" },
+    { "key": "enrollmentId", "value": "1" },
+    { "key": "lessonId", "value": "1" }
+  ],
+  "item": [
+    {
+      "name": "Health",
+      "item": [
+        { "name": "API health", "request": { "method": "GET", "url": "{{baseUrl}}/health" } },
+        { "name": "Database health", "request": { "method": "GET", "url": "{{baseUrl}}/health/database" } }
+      ]
+    },
+    {
+      "name": "Authentication",
+      "item": [
+        {
+          "name": "Register student",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"student@example.com\",\n  \"password\": \"Use-A-Long-Unique-Password-123\",\n  \"first_name\": \"Demo\",\n  \"last_name\": \"Student\"\n}" },
+            "url": "{{baseUrl}}/auth/register"
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["const json = pm.response.json();", "if (json.data && json.data.verification_token) pm.collectionVariables.set('verificationToken', json.data.verification_token);"] } }]
+        },
+        {
+          "name": "Verify email (development token)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"token\": \"{{verificationToken}}\"\n}" },
+            "url": "{{baseUrl}}/auth/verify-email"
+          }
+        },
+        {
+          "name": "Login",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"student@example.com\",\n  \"password\": \"Use-A-Long-Unique-Password-123\"\n}" },
+            "url": "{{baseUrl}}/auth/login"
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["const json = pm.response.json();", "if (json.data && json.data.token) pm.collectionVariables.set('token', json.data.token);"] } }]
+        },
+        {
+          "name": "Current profile",
+          "request": { "method": "GET", "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }], "url": "{{baseUrl}}/profile/me" }
+        },
+        {
+          "name": "Logout",
+          "request": { "method": "POST", "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }], "url": "{{baseUrl}}/auth/logout" }
+        }
+      ]
+    },
+    {
+      "name": "Learning",
+      "item": [
+        { "name": "Browse courses", "request": { "method": "GET", "url": "{{baseUrl}}/courses" } },
+        { "name": "Enroll in course", "request": { "method": "POST", "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }], "url": "{{baseUrl}}/learning/courses/{{courseId}}/enroll" } },
+        { "name": "My enrollments", "request": { "method": "GET", "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }], "url": "{{baseUrl}}/learning/enrollments/me" } },
+        { "name": "Mark lesson completed", "request": { "method": "PUT", "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }, { "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"status\": \"completed\"\n}" }, "url": "{{baseUrl}}/learning/enrollments/{{enrollmentId}}/lessons/{{lessonId}}/progress" } }
+      ]
+    }
+  ]
+}
+
+
+
+
+
+
+
+Interactive E-Learning Platform API
+│
+├── Health
+│   ├── API health
+│   └── Database health
+│
+├── Authentication
+│   ├── Register student
+│   ├── Verify email
+│   ├── Login
+│   ├── Current profile
+│   └── Logout
+│
+└── Learning
+    ├── Browse courses
+    ├── Enroll in course
+    ├── My enrollments
+    └── Mark lesson completed
+
+   Request = 11
+
+
+
+   /api/auth/register`
