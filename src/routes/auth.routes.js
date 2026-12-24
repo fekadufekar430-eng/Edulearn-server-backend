@@ -6,6 +6,7 @@ const validate = require('../middleware/validate');
 const { authLimiter } = require('../middleware/rate-limiters');
 const authenticate = require('../middleware/authenticate');
 const controller = require('../controllers/auth.controller');
+const { validateStrongPassword } = require('../utils/password-policy');
 
 // Validate and normalize email addresses.
 const emailRule = body('email')
@@ -14,16 +15,28 @@ const emailRule = body('email')
   .normalizeEmail()
   .isLength({ max: 255 });
 
-// Validate password length (8 to 30 characters).
-const passwordRule = body('password')
-  .isString()
-  .isLength({ min: 8, max: 30 })
-  .withMessage('Password must be 8–30 characters.');
+// Validate strong password policy for new accounts and resets (login stays backward-compatible).
+const strongPasswordRule = (field = 'password') =>
+  body(field)
+    .isString()
+    .custom((value, { req }) => {
+      const firstName = req.body?.first_name || '';
+      const lastName = req.body?.last_name || '';
+      const fullName = `${firstName} ${lastName}`.trim();
+      const message = validateStrongPassword(value, {
+        email: req.body?.email || '',
+        name: fullName,
+      });
+      if (message) {
+        throw new Error(message);
+      }
+      return true;
+    });
 
 // Return public Google Sign-In configuration.
 router.get('/google/config', asyncHandler(controller.googleConfig));
 
-// Sign in or register with a Google ID token (student or instructor only on new signup).
+// Sign in or register with a Google ID token (student only on new signup).
 router.post(
   '/google',
   authLimiter,
@@ -42,13 +55,13 @@ router.post(
   asyncHandler(controller.googleAuth)
 );
 
-// Register a new user account (student or instructor only).
+// Register a new user account (student only; instructor roles are admin-assigned).
 router.post(
   '/register',
   authLimiter,
   [
     emailRule,
-    passwordRule,
+    strongPasswordRule('password'),
     body('first_name').trim().isLength({ min: 1, max: 100 }),
     body('last_name').trim().isLength({ min: 1, max: 100 }),
     body('display_name')
@@ -88,7 +101,7 @@ router.post(
   asyncHandler(controller.resendVerificationEmail)
 );
 
-// Authenticate a user and create a login session.
+// Authenticate a user and create a login session (legacy passwords remain accepted).
 router.post(
   '/login',
   authLimiter,
@@ -126,11 +139,10 @@ router.post(
     body('token')
       .isString()
       .isLength({ min: 64, max: 128 }),
-    passwordRule,
+    strongPasswordRule('password'),
     validate
   ],
   asyncHandler(controller.resetPassword)
 );
 
-// Export the authentication router.
 module.exports = router;
